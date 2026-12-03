@@ -37,6 +37,7 @@ from core.dsp_engine import DSPEngine
 from core.color_mapper import ColorMapper
 from core.screen_sync import ScreenSyncEngine
 from core.media_session import WindowsMediaSession
+from core.presence_engine import PresenceEngine
 from drivers.tuya_driver import HavellsLocalBulb
 from web.server import AsyncWebServer
 from core.light_control_panel import LightControlPanel, kelvin_to_rgb
@@ -176,10 +177,12 @@ def create_orb_icon(r: int, g: int, b: int, is_connected: bool = True, is_strobe
 
 class AsyncTrayApp(QObject):
     state_updated = Signal()
+    presencePowerRequested = Signal(bool, str)
 
     def __init__(self, app: QApplication, local_server: Optional[QLocalServer] = None):
         super().__init__()
         self.app = app
+        self.presencePowerRequested.connect(self._on_presence_power_requested)
         self.local_server = local_server
         if self.local_server:
             self.local_server.newConnection.connect(self._on_duplicate_instance)
@@ -211,6 +214,11 @@ class AsyncTrayApp(QObject):
             target_monitor=screen_cfg.get("monitor", "primary")
         )
         self.media = WindowsMediaSession()
+        presence_cfg = self.config.get("presence", {})
+        self.presence_engine = PresenceEngine(
+            config=presence_cfg,
+            on_power_request=lambda on, reason: self.presencePowerRequested.emit(on, reason)
+        )
 
         self.bulb = HavellsLocalBulb(
             device_id=bulb_cfg.get("device_id", ""),
@@ -240,6 +248,7 @@ class AsyncTrayApp(QObject):
         if self.mapper.mode == "screen_ambilight":
             self.screen_sync.enable()
         self.media.start()
+        self.presence_engine.start()
 
         try:
             self.audio.start()
@@ -509,6 +518,17 @@ class AsyncTrayApp(QObject):
 
         self.tray_menu.addSeparator()
 
+        # 9B. Auto-Presence Toggle
+        self.act_presence = QAction("Auto-Presence (Lock & BT)", self.tray_menu)
+        self.act_presence.setCheckable(True)
+        self.act_presence.setChecked(self.presence_engine.enabled)
+        self.act_presence.triggered.connect(
+            lambda checked: self._on_presence_config_changed({"enabled": bool(checked)})
+        )
+        self.tray_menu.addAction(self.act_presence)
+
+        self.tray_menu.addSeparator()
+
         # 10. Tray Icon Style Submenu
         icon_menu = self.tray_menu.addMenu("Tray Icon Style")
         self.act_style_brand = QAction("Official Async Logo", icon_menu)
@@ -553,6 +573,8 @@ class AsyncTrayApp(QObject):
     def _on_toggle_power(self, checked: bool):
         self.light_power = checked
         self.bulb.set_power(checked)
+        if hasattr(self, "presence_engine"):
+            self.presence_engine.notify_manual_power(checked)
         if self.control_panel:
             self.control_panel.set_power_state(checked)
             if self.control_panel.isVisible():
@@ -657,6 +679,11 @@ class AsyncTrayApp(QObject):
                 rgb = self.current_rgb
             self.control_panel.update_live_telemetry(bands, rgb)
             self.control_panel.header.set_connected_state(self.bulb.is_connected)
+            if hasattr(self, "presence_engine"):
+                now = time.time()
+                if now - getattr(self, "_last_pres_ui_tick", 0.0) >= 0.5:
+                    self._last_pres_ui_tick = now
+                    self.control_panel.set_presence_status(self.presence_engine.get_status())
 
     def _ensure_control_panel(self):
         """Constructs the Light Control Panel once cleanly on the Qt GUI thread."""
@@ -670,6 +697,8 @@ class AsyncTrayApp(QObject):
             self.control_panel.brightnessChanged.connect(self._on_brightness_changed)
             self.control_panel.audioDeviceSelected.connect(self._on_audio_device_selected)
             self.control_panel.monitorSelected.connect(self._on_screen_monitor_selected)
+            self.control_panel.presenceConfigChanged.connect(self._on_presence_config_changed)
+            self.control_panel.presence_engine = self.presence_engine
 
     def show_control_panel(self, force_show: bool = False):
         """Displays the sleek OLED Light Control Panel instantaneously."""
@@ -720,6 +749,9 @@ class AsyncTrayApp(QObject):
 
         self.control_panel.set_power_state(self.light_power)
         self.control_panel.header.set_connected_state(self.bulb.is_connected)
+        if hasattr(self, "presence_engine"):
+            self.control_panel.presence_engine = self.presence_engine
+            self.control_panel.set_presence_status(self.presence_engine.get_status())
 
         # Multi-monitor aware positioning: place panel on screen where user clicked
         cursor_pos = QCursor.pos()
@@ -767,6 +799,33 @@ class AsyncTrayApp(QObject):
                 self.control_panel.show_confirmation(f"Monitor: {clean_name}", 500)
 
         self._build_tray_menu()
+
+    def _on_presence_config_changed(self, patch: Dict[str, Any]):
+        """Persists Auto-Presence settings and applies them live."""
+        self.presence_engine.update_config(patch)
+        pres_cfg = self.config.setdefault("presence", {})
+        pres_cfg.update(patch)
+        save_config(self.config)
+        if hasattr(self, "act_presence"):
+            self.act_presence.blockSignals(True)
+            self.act_presence.setChecked(self.presence_engine.enabled)
+            self.act_presence.blockSignals(False)
+        if self.control_panel:
+            self.control_panel.set_presence_status(self.presence_engine.get_status())
+
+    def _on_presence_power_requested(self, power_on: bool, reason: str):
+        """Thread-safe slot triggered by PresenceEngine on Lock/Unlock or BT proximity."""
+        if self.light_power == power_on:
+            return
+        self.light_power = power_on
+        self.bulb.set_power(power_on)
+        if self.control_panel:
+            self.control_panel.set_power_state(power_on)
+            if self.control_panel.isVisible():
+                self.control_panel.show_confirmation(f"Auto: {'ON' if power_on else 'OFF'}", 500)
+        if hasattr(self, "act_power"):
+            self.act_power.setText(f"Light Power: {'ON' if power_on else 'OFF'}")
+            self.act_power.setChecked(power_on)
 
     def _on_toggle_ambilight_action(self, checked: bool):
         if checked:
@@ -1056,6 +1115,7 @@ class AsyncTrayApp(QObject):
         self.tray_icon.hide()
 
         self.screen_sync.stop()
+        self.presence_engine.stop()
         self.media.stop()
         self.audio.stop()
         self.bulb.close()

@@ -259,10 +259,10 @@ class HeaderBar(QWidget):
 
 class SegmentedModeBar(QWidget):
     """
-    Precision 3-way segmented control for the 3 primary modes:
-      [ Solid ]  [ Audio Sync ]  [ Ambilight ]
+    Precision 4-way segmented control:
+      [ Solid ]  [ Audio ]  [ Ambilight ]  [ Auto ]
     """
-    modeSelected = Signal(str)  # "solid", "audio", "screen_ambilight"
+    modeSelected = Signal(str)  # "solid", "audio", "screen_ambilight", "presence"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -273,21 +273,24 @@ class SegmentedModeBar(QWidget):
         layout.setContentsMargins(4, 3, 4, 3)
         layout.setSpacing(4)
 
-        self.btn_solid = QPushButton("Solid Color", self)
-        self.btn_audio = QPushButton("Audio Sync", self)
+        self.btn_solid = QPushButton("Solid", self)
+        self.btn_audio = QPushButton("Audio", self)
         self.btn_ambi = QPushButton("Ambilight", self)
+        self.btn_presence = QPushButton("Auto", self)
 
-        for btn in (self.btn_solid, self.btn_audio, self.btn_ambi):
+        for btn in (self.btn_solid, self.btn_audio, self.btn_ambi, self.btn_presence):
             btn.setCursor(QCursor(Qt.PointingHandCursor))
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         self.btn_solid.clicked.connect(lambda: self.set_mode("solid"))
         self.btn_audio.clicked.connect(lambda: self.set_mode("audio"))
         self.btn_ambi.clicked.connect(lambda: self.set_mode("screen_ambilight"))
+        self.btn_presence.clicked.connect(lambda: self.set_mode("presence"))
 
         layout.addWidget(self.btn_solid)
         layout.addWidget(self.btn_audio)
         layout.addWidget(self.btn_ambi)
+        layout.addWidget(self.btn_presence)
 
         self.setStyleSheet("""
             SegmentedModeBar {
@@ -299,7 +302,7 @@ class SegmentedModeBar(QWidget):
         self._refresh_styles()
 
     def set_mode(self, mode: str):
-        if mode not in ("solid", "audio", "screen_ambilight"):
+        if mode not in ("solid", "audio", "screen_ambilight", "presence"):
             mode = "solid"
         self.current_mode = mode
         self._refresh_styles()
@@ -336,6 +339,7 @@ class SegmentedModeBar(QWidget):
         self.btn_solid.setStyleSheet(active_css if self.current_mode == "solid" else inactive_css)
         self.btn_audio.setStyleSheet(active_css if self.current_mode == "audio" else inactive_css)
         self.btn_ambi.setStyleSheet(active_css if self.current_mode == "screen_ambilight" else inactive_css)
+        self.btn_presence.setStyleSheet(active_css if self.current_mode == "presence" else inactive_css)
 
 
 # =========================================================================
@@ -855,6 +859,87 @@ class PrecisionBrightnessSlider(QWidget):
         p.drawText(QRectF(w - 52.0, 0, 46.0, h), Qt.AlignVCenter | Qt.AlignRight, f"{self.brightness}%")
 
 
+class PresenceTrackSlider(QWidget):
+    """Compact dark OLED slider for Auto-Presence timer and Bluetooth RSSI range."""
+    valueChanged = Signal(int)
+
+    def __init__(self, min_val: int, max_val: int, initial_val: int, unit_suffix: str, parent=None):
+        super().__init__(parent)
+        self.min_val = int(min_val)
+        self.max_val = int(max_val)
+        self.val = max(self.min_val, min(self.max_val, int(initial_val)))
+        self.unit_suffix = unit_suffix
+        self.fill_color = QColor("#38BDF8")
+        self._is_dragging = False
+        self.setFixedHeight(32)
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+
+    def set_value(self, v: int):
+        clamped = max(self.min_val, min(self.max_val, int(v)))
+        if clamped != self.val:
+            self.val = clamped
+            self.update()
+
+    def mousePressEvent(self, event: QMouseEvent):
+        if event.button() == Qt.LeftButton:
+            self._is_dragging = True
+            self._update_from_pos(event.position().x())
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        if self._is_dragging:
+            self._update_from_pos(event.position().x())
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if event.button() == Qt.LeftButton:
+            self._is_dragging = False
+
+    def _update_from_pos(self, x: float):
+        track_start = 14.0
+        track_end = float(self.width()) - 68.0
+        track_w = max(10.0, track_end - track_start)
+        rel_x = max(0.0, min(track_w, x - track_start))
+        ratio = rel_x / track_w
+        new_val = int(round(self.min_val + ratio * (self.max_val - self.min_val)))
+        if new_val != self.val:
+            self.val = new_val
+            self.update()
+            self.valueChanged.emit(self.val)
+
+    def paintEvent(self, event: QPaintEvent):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+
+        p.setPen(QPen(QColor(255, 255, 255, 10), 1))
+        p.setBrush(QColor("#11131D"))
+        p.drawRoundedRect(QRectF(0, 0, w, h), 8.0, 8.0)
+
+        track_x = 14.0
+        track_w = max(10.0, w - track_x - 68.0)
+        track_h = 5.0
+        track_y = (h - track_h) / 2.0
+
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#222436"))
+        p.drawRoundedRect(QRectF(track_x, track_y, track_w, track_h), 2.5, 2.5)
+
+        span = max(1, self.max_val - self.min_val)
+        ratio = (self.val - self.min_val) / float(span)
+        fill_w = max(5.0, ratio * track_w)
+        p.setBrush(self.fill_color)
+        p.drawRoundedRect(QRectF(track_x, track_y, fill_w, track_h), 2.5, 2.5)
+
+        thumb_cx = track_x + fill_w
+        p.setPen(QPen(QColor(255, 255, 255, 230), 1.8))
+        p.setBrush(self.fill_color)
+        p.drawEllipse(QPointF(thumb_cx, h / 2.0), 5.5, 5.5)
+
+        p.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        p.setPen(QColor("#E2E8F0"))
+        p.drawText(QRectF(w - 64.0, 0, 54.0, h), Qt.AlignVCenter | Qt.AlignRight, f"{self.val}{self.unit_suffix}")
+
+
 # =========================================================================
 # Master Light Control Panel
 # =========================================================================
@@ -877,6 +962,7 @@ class LightControlPanel(QDialog):
     whiteChanged = Signal(int, int)      # brightness (1..100), temperature (0..1000)
     colorChanged = Signal(int, int, int) # r, g, b
     brightnessChanged = Signal(int)      # brightness (1..100)
+    presenceConfigChanged = Signal(dict) # auto-presence settings update
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -897,6 +983,17 @@ class LightControlPanel(QDialog):
         self.current_monitor: str = "primary"
         self.available_monitors: List[Dict[str, Any]] = []
         self.screen_sync = None
+        self.presence_engine = None
+        self.presence_state: Dict[str, Any] = {
+            "enabled": False,
+            "lock_auto_off": True,
+            "unlock_auto_on": True,
+            "lock_timeout_min": 5,
+            "bt_enabled": False,
+            "bt_target_mac": "",
+            "bt_target_name": "",
+            "bt_rssi_threshold": -72,
+        }
 
         self._build_ui()
         self._apply_dark_theme()
@@ -1190,6 +1287,119 @@ class LightControlPanel(QDialog):
 
         self.stack_modes.addWidget(page_ambi)
 
+        # ---------------- PAGE 3: AUTO-PRESENCE STUDIO ----------------
+        page_presence = QWidget()
+        pres_layout = QVBoxLayout(page_presence)
+        pres_layout.setContentsMargins(0, 4, 0, 0)
+        pres_layout.setSpacing(8)
+
+        # Top Master Row
+        pres_top = QHBoxLayout()
+        lbl_pres_title = QLabel("AUTO-PRESENCE AUTOMATION", page_presence)
+        lbl_pres_title.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 10px; font-weight: 700; letter-spacing: 1px;")
+
+        self.btn_pres_master = QPushButton("DISABLED", page_presence)
+        self.btn_pres_master.setCursor(QCursor(Qt.PointingHandCursor))
+        self.btn_pres_master.setFixedHeight(22)
+        self.btn_pres_master.clicked.connect(self._toggle_presence_master)
+
+        pres_top.addWidget(lbl_pres_title)
+        pres_top.addStretch()
+        pres_top.addWidget(self.btn_pres_master)
+        pres_layout.addLayout(pres_top)
+
+        # Card 1: Windows Lock / Unlock Timer
+        lock_card = QFrame(page_presence)
+        lock_card.setStyleSheet("QFrame { background-color: #141622; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; }")
+        lock_v = QVBoxLayout(lock_card)
+        lock_v.setContentsMargins(10, 8, 10, 8)
+        lock_v.setSpacing(6)
+
+        lock_hdr = QHBoxLayout()
+        lbl_lock_t = QLabel("PC Lock / Unlock", lock_card)
+        lbl_lock_t.setStyleSheet("color: #F8FAFC; font-family: 'Segoe UI'; font-size: 11px; font-weight: 700; border: none;")
+        self.lbl_lock_status = QLabel("Session: Unlocked", lock_card)
+        self.lbl_lock_status.setStyleSheet("color: #64748B; font-family: 'Segoe UI'; font-size: 10px; border: none;")
+        lock_hdr.addWidget(lbl_lock_t)
+        lock_hdr.addStretch()
+        lock_hdr.addWidget(self.lbl_lock_status)
+        lock_v.addLayout(lock_hdr)
+
+        lock_btns = QHBoxLayout()
+        lock_btns.setSpacing(6)
+        self.btn_lock_off = QPushButton("Lock Auto-Off: ON", lock_card)
+        self.btn_unlock_on = QPushButton("Unlock Auto-On: ON", lock_card)
+        for b in (self.btn_lock_off, self.btn_unlock_on):
+            b.setCursor(QCursor(Qt.PointingHandCursor))
+            b.setFixedHeight(24)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_lock_off.clicked.connect(self._toggle_lock_auto_off)
+        self.btn_unlock_on.clicked.connect(self._toggle_unlock_auto_on)
+        lock_btns.addWidget(self.btn_lock_off)
+        lock_btns.addWidget(self.btn_unlock_on)
+        lock_v.addLayout(lock_btns)
+
+        self.slider_lock_timer = PresenceTrackSlider(1, 30, 5, " min", lock_card)
+        self.slider_lock_timer.valueChanged.connect(self._on_lock_timer_changed)
+        lock_v.addWidget(self.slider_lock_timer)
+        pres_layout.addWidget(lock_card)
+
+        # Card 2: Mobile Bluetooth Proximity
+        bt_card = QFrame(page_presence)
+        bt_card.setStyleSheet("QFrame { background-color: #141622; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; }")
+        bt_v = QVBoxLayout(bt_card)
+        bt_v.setContentsMargins(10, 8, 10, 8)
+        bt_v.setSpacing(6)
+
+        bt_hdr = QHBoxLayout()
+        lbl_bt_t = QLabel("Phone Bluetooth Proximity", bt_card)
+        lbl_bt_t.setStyleSheet("color: #F8FAFC; font-family: 'Segoe UI'; font-size: 11px; font-weight: 700; border: none;")
+        self.btn_bt_enable = QPushButton("BT: OFF", bt_card)
+        self.btn_bt_enable.setCursor(QCursor(Qt.PointingHandCursor))
+        self.btn_bt_enable.setFixedHeight(20)
+        self.btn_bt_enable.clicked.connect(self._toggle_bt_enabled)
+        bt_hdr.addWidget(lbl_bt_t)
+        bt_hdr.addStretch()
+        bt_hdr.addWidget(self.btn_bt_enable)
+        bt_v.addLayout(bt_hdr)
+
+        self.btn_bt_device = QPushButton("Phone: Select Device...", bt_card)
+        self.btn_bt_device.setCursor(QCursor(Qt.PointingHandCursor))
+        self.btn_bt_device.setFixedHeight(26)
+        self.btn_bt_device.setStyleSheet("""
+            QPushButton {
+                background-color: #1E293B;
+                color: #38BDF8;
+                font-family: 'Segoe UI';
+                font-size: 10px;
+                font-weight: 600;
+                padding: 2px 10px;
+                border: 1px solid rgba(56, 189, 248, 0.3);
+                border-radius: 5px;
+                text-align: left;
+            }
+            QPushButton:hover {
+                background-color: #334155;
+                border: 1px solid #38BDF8;
+                color: #FFFFFF;
+            }
+        """)
+        self.btn_bt_device.clicked.connect(self._show_bt_device_menu)
+        bt_v.addWidget(self.btn_bt_device)
+
+        self.slider_bt_range = PresenceTrackSlider(-90, -50, -72, " dBm", bt_card)
+        self.slider_bt_range.valueChanged.connect(self._on_bt_range_changed)
+        bt_v.addWidget(self.slider_bt_range)
+
+        self.lbl_bt_live = QLabel("Range: Room (~5m) | Live: Idle", bt_card)
+        self.lbl_bt_live.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 10px; border: none;")
+        bt_v.addWidget(self.lbl_bt_live)
+
+        pres_layout.addWidget(bt_card)
+        pres_layout.addStretch()
+
+        self.stack_modes.addWidget(page_presence)
+
         card_layout.addWidget(self.stack_modes)
 
         # 4. Universal Master Brightness Slider
@@ -1247,6 +1457,10 @@ class LightControlPanel(QDialog):
         self.mode_bar.set_mode(mode)
 
     def _on_primary_mode_changed(self, mode: str):
+        if mode == "presence":
+            self.stack_modes.setCurrentIndex(3)
+            self._refresh_presence_ui()
+            return
         self.current_primary_mode = mode
         if mode == "solid":
             self.stack_modes.setCurrentIndex(0)
@@ -1616,5 +1830,182 @@ class LightControlPanel(QDialog):
         self.btn_monitor_selector.setText(f"Monitor: {disp}")
         self.monitorSelected.emit(mon_name)
         self._show_toast(f"Monitor Set: {disp}")
+
+    # ---------------- Auto-Presence Automation Controls ----------------
+
+    def set_presence_status(self, status: Dict[str, Any]):
+        """Updates Auto-Presence controls & live RSSI / countdown telemetry."""
+        self.presence_state.update(status)
+        if hasattr(self, "slider_lock_timer") and not self.slider_lock_timer._is_dragging:
+            self.slider_lock_timer.set_value(int(self.presence_state.get("lock_timeout_min", 5)))
+        if hasattr(self, "slider_bt_range") and not self.slider_bt_range._is_dragging:
+            self.slider_bt_range.set_value(int(self.presence_state.get("bt_rssi_threshold", -72)))
+        self._refresh_presence_ui()
+
+    def _rssi_label(self, rssi: int) -> str:
+        if rssi >= -60:
+            return "Close (~2m)"
+        if rssi >= -74:
+            return "Room (~5m)"
+        if rssi >= -83:
+            return "Wide (~8m)"
+        return "Max (~12m)"
+
+    def _refresh_presence_ui(self):
+        if not hasattr(self, "btn_pres_master"):
+            return
+        st = self.presence_state
+        enabled = bool(st.get("enabled", False))
+        self.btn_pres_master.setText("ENABLED" if enabled else "DISABLED")
+        if enabled:
+            self.btn_pres_master.setStyleSheet(
+                "QPushButton { background-color: rgba(16, 185, 129, 0.18); color: #10B981; "
+                "border: 1px solid rgba(16, 185, 129, 0.5); border-radius: 5px; "
+                "font-family: 'Segoe UI'; font-size: 10px; font-weight: 800; padding: 2px 10px; }"
+            )
+        else:
+            self.btn_pres_master.setStyleSheet(
+                "QPushButton { background-color: #1E2030; color: #94A3B8; "
+                "border: 1px solid rgba(255,255,255,0.12); border-radius: 5px; "
+                "font-family: 'Segoe UI'; font-size: 10px; font-weight: 700; padding: 2px 10px; }"
+            )
+
+        on_css = (
+            "QPushButton { background-color: #0284C7; color: #FFFFFF; border: 1px solid #38BDF8; "
+            "border-radius: 5px; font-family: 'Segoe UI'; font-size: 10px; font-weight: 700; padding: 2px 8px; }"
+        )
+        off_css = (
+            "QPushButton { background-color: #1A1C29; color: #94A3B8; border: 1px solid rgba(255,255,255,0.08); "
+            "border-radius: 5px; font-family: 'Segoe UI'; font-size: 10px; font-weight: 600; padding: 2px 8px; }"
+        )
+
+        lock_off = bool(st.get("lock_auto_off", True))
+        unlock_on = bool(st.get("unlock_auto_on", True))
+        self.btn_lock_off.setText(f"Lock Auto-Off: {'ON' if lock_off else 'OFF'}")
+        self.btn_lock_off.setStyleSheet(on_css if lock_off else off_css)
+        self.btn_unlock_on.setText(f"Unlock Auto-On: {'ON' if unlock_on else 'OFF'}")
+        self.btn_unlock_on.setStyleSheet(on_css if unlock_on else off_css)
+
+        rem = int(st.get("lock_remaining_sec", 0))
+        if st.get("is_locked") and rem > 0:
+            self.lbl_lock_status.setText(f"Locked: {rem // 60:02d}:{rem % 60:02d} to OFF")
+            self.lbl_lock_status.setStyleSheet("color: #F59E0B; font-family: 'Segoe UI'; font-size: 10px; font-weight: 700; border: none;")
+        elif st.get("is_locked"):
+            self.lbl_lock_status.setText("Session: Locked")
+            self.lbl_lock_status.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 10px; border: none;")
+        else:
+            self.lbl_lock_status.setText("Session: Unlocked")
+            self.lbl_lock_status.setStyleSheet("color: #10B981; font-family: 'Segoe UI'; font-size: 10px; border: none;")
+
+        bt_on = bool(st.get("bt_enabled", False))
+        self.btn_bt_enable.setText(f"BT: {'ON' if bt_on else 'OFF'}")
+        self.btn_bt_enable.setStyleSheet(on_css if bt_on else off_css)
+
+        t_name = st.get("bt_target_name") or st.get("bt_target_mac") or ""
+        if t_name:
+            disp_p = t_name if len(t_name) <= 28 else t_name[:25] + "..."
+            self.btn_bt_device.setText(f"Phone: {disp_p}")
+        else:
+            self.btn_bt_device.setText("Phone: Select Device...")
+
+        thresh = int(st.get("bt_rssi_threshold", -72))
+        rng_lbl = self._rssi_label(thresh)
+        live_rssi = st.get("bt_last_rssi")
+        in_range = bool(st.get("bt_in_range", False))
+        if not bt_on:
+            live_str = "BT Disabled"
+        elif live_rssi is not None:
+            tag = "IN RANGE" if in_range else "WEAK"
+            live_str = f"{live_rssi} dBm [{tag}]"
+        elif in_range:
+            live_str = "Connected [IN RANGE]"
+        else:
+            live_str = "Scanning..."
+        self.lbl_bt_live.setText(f"Range: {rng_lbl} ({thresh} dBm) | Live: {live_str}")
+
+    def _emit_presence_update(self, patch: Dict[str, Any], toast_msg: Optional[str] = None):
+        self.presence_state.update(patch)
+        self._refresh_presence_ui()
+        self.presenceConfigChanged.emit(patch)
+        if toast_msg:
+            self.show_confirmation(toast_msg, 500)
+
+    def _toggle_presence_master(self):
+        new_val = not bool(self.presence_state.get("enabled", False))
+        self._emit_presence_update({"enabled": new_val}, f"Auto-Presence: {'ON' if new_val else 'OFF'}")
+
+    def _toggle_lock_auto_off(self):
+        new_val = not bool(self.presence_state.get("lock_auto_off", True))
+        self._emit_presence_update({"lock_auto_off": new_val}, f"Lock Auto-Off: {'ON' if new_val else 'OFF'}")
+
+    def _toggle_unlock_auto_on(self):
+        new_val = not bool(self.presence_state.get("unlock_auto_on", True))
+        self._emit_presence_update({"unlock_auto_on": new_val}, f"Unlock Auto-On: {'ON' if new_val else 'OFF'}")
+
+    def _on_lock_timer_changed(self, minutes: int):
+        self._emit_presence_update({"lock_timeout_min": minutes})
+
+    def _toggle_bt_enabled(self):
+        new_val = not bool(self.presence_state.get("bt_enabled", False))
+        self._emit_presence_update({"bt_enabled": new_val}, f"BT Proximity: {'ON' if new_val else 'OFF'}")
+
+    def _on_bt_range_changed(self, rssi_val: int):
+        self._emit_presence_update({"bt_rssi_threshold": rssi_val})
+
+    def _show_bt_device_menu(self):
+        devices = []
+        if self.presence_engine and hasattr(self.presence_engine, "get_bluetooth_devices"):
+            try:
+                devices = self.presence_engine.get_bluetooth_devices()
+            except Exception:
+                pass
+
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: #0F1017;
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 8px;
+                padding: 4px;
+            }
+            QMenu::item {
+                color: #CBD5E1;
+                font-family: 'Segoe UI';
+                font-size: 11px;
+                font-weight: 600;
+                padding: 6px 14px;
+                border-radius: 5px;
+            }
+            QMenu::item:selected {
+                background-color: #272A3D;
+                color: #38BDF8;
+            }
+        """)
+
+        curr_mac = str(self.presence_state.get("bt_target_mac", "")).upper()
+        if not devices:
+            act_none = menu.addAction("No Bluetooth devices found (Refresh)")
+            act_none.triggered.connect(lambda: self.presence_engine.refresh_devices_async() if self.presence_engine else None)
+        else:
+            for dev in devices[:15]:
+                mac = dev.get("mac", "")
+                name = dev.get("name", mac)
+                rssi = dev.get("rssi")
+                kind = dev.get("kind", "BT")
+                rssi_part = f" | {rssi} dBm" if rssi is not None else ""
+                prefix = "[x] " if (curr_mac and mac == curr_mac) else "    "
+                act = menu.addAction(f"{prefix}{name} ({kind}{rssi_part})")
+                act.triggered.connect(
+                    lambda chk=False, m=mac, n=name: self._emit_presence_update(
+                        {"bt_target_mac": m, "bt_target_name": n, "bt_enabled": True},
+                        f"Phone: {n}"
+                    )
+                )
+            menu.addSeparator()
+            act_ref = menu.addAction("Refresh Bluetooth Scan")
+            act_ref.triggered.connect(lambda: self.presence_engine.refresh_devices_async() if self.presence_engine else None)
+
+        menu.exec(QCursor.pos())
+
 
 
